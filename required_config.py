@@ -22,8 +22,9 @@ REQUIRED_CONFIG = [
     {
         "section": "settings",
         "key": "executable_title",
-        "ask": "confirm_default",
-        "prompt": 'Game window title (usually Rivals2)',
+        "ask": "if_empty",
+        "default": "Rivals2",
+        "prompt": "Game window title",
         "when": {"section": "settings", "key": "capture_mode", "equals": "game"},
     },
 ]
