@@ -1,0 +1,130 @@
+name: Find new characters and stages
+
+# Steam can't call GitHub when a post goes up, so this checks its news once a day instead.
+#
+# Anything roa2.py lacks is proposed in one pull request labelled "new-content". It is merged once
+# its tests pass and it is either approved or left alone for 48 hours after its last commit. That is
+# checked by the same daily run, so the merge can come up to a day later (or run this by hand).
+#   - To reject it, close it. Names that were proposed once are never proposed again.
+#   - To hold it, convert it to a draft or request changes.
+#   - To correct a name, push to its branch.
+#
+# Needs Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests".
+
+on:
+  schedule:
+    # Patch notes usually go up between 17:00 and 20:30 UTC, and at times just after 22:00.
+    - cron: '23 23 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write # create the label
+  actions: write # start the tests and release workflows
+
+concurrency:
+  group: ${{ github.workflow }}
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  BRANCH: auto/new-content
+  LABEL: new-content
+
+jobs:
+  propose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Look for new names in Steam news
+        id: find
+        run: |
+          gh label create "$LABEL" --force --color 1d76db --description "Characters and stages found in Steam news"
+          gh pr list --label "$LABEL" --state all --limit 1000 --json body --jq '.[].body' > "$RUNNER_TEMP/previous.md"
+
+          # Add to the open pull request if there is one, keeping any commits made to it by hand.
+          pr=$(gh pr list --label "$LABEL" --head "$BRANCH" --state open --json number,isCrossRepository \
+            --jq 'map(select(.isCrossRepository | not))[0].number // empty')
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          if [ -n "$pr" ]; then
+            git checkout -B "$BRANCH" "origin/$BRANCH"
+          else
+            git checkout -B "$BRANCH"
+          fi
+
+          python .github/scripts/find_new_content.py \
+            --previous "$RUNNER_TEMP/previous.md" --body "$RUNNER_TEMP/body.md" --title "$RUNNER_TEMP/title.txt"
+          if git diff --quiet; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or update the pull request
+        if: steps.find.outputs.found == 'true'
+        env:
+          PR: ${{ steps.find.outputs.pr }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -a -F "$RUNNER_TEMP/title.txt"
+          if [ -n "$PR" ]; then
+            git push origin "$BRANCH"
+            { gh pr view "$PR" --json body --jq .body; echo; cat "$RUNNER_TEMP/body.md"; } > "$RUNNER_TEMP/combined.md"
+            gh pr edit "$PR" --body-file "$RUNNER_TEMP/combined.md"
+          else
+            git push --force origin "$BRANCH"
+            {
+              echo "Found in Steam news. **Merges by itself on the first daily check after 48 hours** if the tests pass."
+              echo "Close it to reject these names, or convert it to a draft to hold it."
+              echo
+              cat "$RUNNER_TEMP/body.md"
+            } > "$RUNNER_TEMP/new.md"
+            gh pr create --base main --head "$BRANCH" --label "$LABEL" \
+              --title "$(cat "$RUNNER_TEMP/title.txt")" --body-file "$RUNNER_TEMP/new.md"
+          fi
+          # Pushes made with GITHUB_TOKEN don't start workflows by themselves.
+          gh workflow run tests.yml --ref "$BRANCH"
+
+  merge:
+    needs: propose
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Merge the pull request if it is due
+        run: |
+          ready=$(gh pr list --label "$LABEL" --head "$BRANCH" --base main --state open \
+            --json number,isDraft,isCrossRepository,headRefOid,commits,latestReviews --jq '
+              .[] | select((.isCrossRepository or .isDraft) | not)
+              | (.commits[-1].committedDate) as $pushed
+              | [.latestReviews[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))] as $reviews
+              | select(all($reviews[]; .state != "CHANGES_REQUESTED"))
+              | select((now - ($pushed | fromdateiso8601) > 48 * 3600)
+                  or any($reviews[]; .state == "APPROVED" and .submittedAt > $pushed))
+              | "\(.number) \(.headRefOid)"')
+          if [ -z "$ready" ]; then
+            echo "Nothing is due to be merged"
+            exit 0
+          fi
+          read -r number sha <<< "$ready"
+
+          tests=$(gh run list --workflow tests.yml --commit "$sha" --limit 1 --json conclusion --jq '.[0].conclusion')
+          if [ "$tests" != "success" ]; then
+            echo "::error::Pull request $number is due, but its tests have not passed (${tests:-no result})"
+            exit 1
+          fi
+
+          gh pr merge "$number" --merge --delete-branch --match-head-commit "$sha"
+          # Likewise, this merge doesn't start the release build.
+          gh workflow run python-app.yml --ref main
