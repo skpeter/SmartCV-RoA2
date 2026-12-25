@@ -71,9 +71,11 @@ class NewContentTests(unittest.TestCase):
     def test_a_name_is_only_proposed_once(self):
         patch = post("Patch 1.8.0", "[h2]New Rival - Burnette[/h2]")
         self.assertEqual(len(names(patch, patch)), 1)
-        body = news.describe(news.find_missing([patch], news.read_roster(ROSTER), set()))
-        self.assertEqual(news.new_content_pr.proposed_names(body), ["Burnette"])
         self.assertEqual(names(patch, skip=["Burnette"]), [])
+
+    def test_stage_skins_are_described(self):
+        find = news.Find("stages", "Eternal Throne Room", post("Patch 1.8.2", ""), "Merchant Port")
+        self.assertIn("- **Eternal Throne Room** (stage, Merchant Port skin): [Patch 1.8.2]", news.describe(find))
 
     def test_names_are_inserted_in_place(self):
         source = ROSTER

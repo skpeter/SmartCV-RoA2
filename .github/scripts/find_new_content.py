@@ -1,7 +1,7 @@
 """Find characters and stages announced in Rivals of Aether II's Steam news that roa2.py lacks.
 
 Every run rescans the whole news history, so there is no "last seen post" to keep track of.
-Run by .github/workflows/new-content.yml. To try it by hand (this edits roa2.py):
+Run by .github/workflows/new-content.yml. To see what it finds, without changing anything:
 
     python .github/scripts/find_new_content.py
 """
@@ -153,20 +153,14 @@ def add_to_roster(source: str, find: Find) -> str:
     return result
 
 
-def describe(finds: list[Find], previous: str = "") -> str:
-    items = []
-    for f in finds:
-        kind = "character" if f.kind == "characters" else f"stage, {f.skin_of} skin" if f.skin_of else "stage"
-        items.append(new_content_pr.item(f.name, kind, APP_ID, f.post))
-    return new_content_pr.describe([f.name for f in finds], items, previous)
+def describe(find: Find) -> str:
+    kind = "character" if find.kind == "characters" else f"stage, {find.skin_of} skin" if find.skin_of else "stage"
+    return new_content_pr.item(find.name, kind, APP_ID, find.post)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--previous", type=Path, help="bodies of earlier pull requests, whose names are skipped")
-    parser.add_argument("--open", type=Path, help="body of the pull request that is already open, to add to")
-    parser.add_argument("--body", type=Path, help="write a pull request body here if anything is found")
-    parser.add_argument("--title", type=Path, help="write a pull request title here if anything is found")
+    parser.add_argument("--propose", action="store_true", help="add them to roa2.py in a pull request")
     args = parser.parse_args()
 
     request = urllib.request.Request(NEWS_URL, headers={"User-Agent": "Mozilla/5.0"})
@@ -175,22 +169,20 @@ def main():
     if not posts:
         raise SystemExit("Steam returned no news posts")
 
-    previous = args.previous.read_text(encoding="utf-8") if args.previous else ""
-    skip = {key(name) for name in new_content_pr.proposed_names(previous)}
     source = ROSTER.read_text(encoding="utf-8")
-    missing = find_missing(posts, read_roster(source), skip)
+    known = [name for names in read_roster(source).values() for name in names]
+    if args.propose:
+        open_pr, proposed = new_content_pr.start()
+        known += proposed
+        source = ROSTER.read_text(encoding="utf-8")
+    missing = find_missing(posts, read_roster(source), {key(name) for name in known})
     print(f"Checked {len(posts)} posts, found {len(missing)} new name(s)")
-    if not missing:
-        return
     for find in missing:
         print(f"  {find.kind}: {find.name}")
         source = add_to_roster(source, find)
-    ROSTER.write_text(source, encoding="utf-8", newline="\n")
-    if args.body:
-        open_body = args.open.read_text(encoding="utf-8") if args.open else ""
-        args.body.write_text(describe(missing, open_body), encoding="utf-8")
-    if args.title:
-        args.title.write_text("Add " + ", ".join(f.name for f in missing), encoding="utf-8")
+    if args.propose and missing:
+        ROSTER.write_text(source, encoding="utf-8", newline="\n")
+        new_content_pr.propose(ROSTER, [f.name for f in missing], [describe(f) for f in missing], open_pr)
 
 
 if __name__ == "__main__":
