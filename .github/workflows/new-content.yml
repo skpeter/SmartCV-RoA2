@@ -37,6 +37,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # GitHub turns schedules off after 60 days without commits. This resets that.
+      - name: Keep the schedule on
+        run: gh api -X PUT "repos/$GH_REPO/actions/workflows/new-content.yml/enable"
+
       - uses: actions/checkout@v4
         with:
           ref: main
