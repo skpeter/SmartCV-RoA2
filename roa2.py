@@ -16,7 +16,8 @@ characters = [
   "Galvan",
   "La Reina",
   "Slade",
-  "Gouie"
+  "Gouie",
+  "Burnette",
 ]
 
 stages = [
@@ -29,8 +30,10 @@ stages = [
   "Hodojo",
   "Julesvale",
   "Merchant Port",
+  "Eternal Throne Room", # Merchant Port skin
   "Air Armada",
   "Fire Capital",
+  "Low Poly Fire Capital", # Fire Capital skin
   "Hyperborean Harbor",
   "Rock Wall",
   "Crystal Oasis", # Rock wall skin
@@ -38,4 +41,5 @@ stages = [
   #Doubles
   "Forest Understory",
   "Stormswept Pillar",
+  "Volcanic Throne Room",
 ]
