@@ -15,11 +15,13 @@ import urllib.request
 from pathlib import Path
 from typing import NamedTuple
 
+import new_content_pr
+
+APP_ID = 2217000
 NEWS_URL = (
     "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
-    "?appid=2217000&count=1000&maxlength=0&feeds=steam_community_announcements"
+    f"?appid={APP_ID}&count=1000&maxlength=0&feeds=steam_community_announcements"
 )
-POST_URL = "https://store.steampowered.com/news/app/2217000/view/{gid}"
 ROSTER = Path(__file__).resolve().parents[2] / "roa2.py"
 
 # Only patch notes count. Reveal trailers and "coming soon" posts have no version in the title.
@@ -38,13 +40,10 @@ NEW_STAGE = re.compile(r"(?:brand )?new (?:\w+ )?stage(?: skin)?", re.I)
 STAGE_RELEASE = re.compile(r"(?:new )?(.+?)(?: (?:ranked|casual|doubles))? stage(?: skin)?", re.I)
 NOT_A_NAME = {"new", "brand new", "casual", "ranked", "doubles", "home"}
 
-MARKER = re.compile(r"<!-- new-content: (\[.*?\]) -->")
-
 
 class Find(NamedTuple):
     kind: str  # "characters" or "stages", the list it belongs to in roa2.py
     name: str
-    evidence: str
     post: dict
     skin_of: str | None = None
 
@@ -99,13 +98,13 @@ def find_in_post(post: dict, stages: list[str]) -> list[Find]:
     finds = []
     for heading, lines in sections(post["contents"]):
         if name := _character_in_heading(heading):
-            finds.append(Find("characters", name, heading, post))
+            finds.append(Find("characters", name, post))
         if name := _stage_in_heading(heading):
             base = _base_stage(name, " ".join(lines), stages) if "skin" in heading.lower() else None
-            finds.append(Find("stages", name, heading, post, base))
+            finds.append(Find("stages", name, post, base))
         for line in lines:
             if match := CHARACTER_BODY.search(line):
-                finds.append(Find("characters", match[1], line, post))
+                finds.append(Find("characters", match[1], post))
     return [f for f in finds if VALID_NAME.fullmatch(f.name)]
 
 
@@ -154,20 +153,18 @@ def add_to_roster(source: str, find: Find) -> str:
     return result
 
 
-def describe(finds: list[Find]) -> str:
-    """A pull request body. The marker records what was proposed, so it is only proposed once."""
-    rows = []
+def describe(finds: list[Find], previous: str = "") -> str:
+    items = []
     for f in finds:
-        what = "character" if f.kind == "characters" else f"stage, {f.skin_of} skin" if f.skin_of else "stage"
-        evidence = f.evidence if len(f.evidence) <= 200 else f.evidence[:200] + "…"
-        rows.append(f"- **{f.name}** ({what}): [{f.post['title']}]({POST_URL.format(gid=f.post['gid'])})\n  > {evidence}")
-    names = json.dumps([f.name for f in finds], ensure_ascii=False)
-    return "\n".join(rows) + f"\n\n<!-- new-content: {names} -->\n"
+        kind = "character" if f.kind == "characters" else f"stage, {f.skin_of} skin" if f.skin_of else "stage"
+        items.append(new_content_pr.item(f.name, kind, APP_ID, f.post))
+    return new_content_pr.describe([f.name for f in finds], items, previous)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--previous", type=Path, help="bodies of earlier pull requests, whose names are skipped")
+    parser.add_argument("--open", type=Path, help="body of the pull request that is already open, to add to")
     parser.add_argument("--body", type=Path, help="write a pull request body here if anything is found")
     parser.add_argument("--title", type=Path, help="write a pull request title here if anything is found")
     args = parser.parse_args()
@@ -179,7 +176,7 @@ def main():
         raise SystemExit("Steam returned no news posts")
 
     previous = args.previous.read_text(encoding="utf-8") if args.previous else ""
-    skip = {key(name) for names in MARKER.findall(previous) for name in json.loads(names)}
+    skip = {key(name) for name in new_content_pr.proposed_names(previous)}
     source = ROSTER.read_text(encoding="utf-8")
     missing = find_missing(posts, read_roster(source), skip)
     print(f"Checked {len(posts)} posts, found {len(missing)} new name(s)")
@@ -190,7 +187,8 @@ def main():
         source = add_to_roster(source, find)
     ROSTER.write_text(source, encoding="utf-8", newline="\n")
     if args.body:
-        args.body.write_text(describe(missing), encoding="utf-8")
+        open_body = args.open.read_text(encoding="utf-8") if args.open else ""
+        args.body.write_text(describe(missing, open_body), encoding="utf-8")
     if args.title:
         args.title.write_text("Add " + ", ".join(f.name for f in missing), encoding="utf-8")
 

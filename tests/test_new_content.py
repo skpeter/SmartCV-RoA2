@@ -72,7 +72,7 @@ class NewContentTests(unittest.TestCase):
         patch = post("Patch 1.8.0", "[h2]New Rival - Burnette[/h2]")
         self.assertEqual(len(names(patch, patch)), 1)
         body = news.describe(news.find_missing([patch], news.read_roster(ROSTER), set()))
-        self.assertEqual(news.MARKER.findall(body), ['["Burnette"]'])
+        self.assertEqual(news.new_content_pr.proposed_names(body), ["Burnette"])
         self.assertEqual(names(patch, skip=["Burnette"]), [])
 
     def test_names_are_inserted_in_place(self):

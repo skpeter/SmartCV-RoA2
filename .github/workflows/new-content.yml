@@ -56,14 +56,17 @@ jobs:
           pr=$(gh pr list --label "$LABEL" --head "$BRANCH" --state open --json number,isCrossRepository \
             --jq 'map(select(.isCrossRepository | not))[0].number // empty')
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          touch "$RUNNER_TEMP/open.md"
           if [ -n "$pr" ]; then
+            gh pr view "$pr" --json body --jq .body > "$RUNNER_TEMP/open.md"
             git checkout -B "$BRANCH" "origin/$BRANCH"
           else
             git checkout -B "$BRANCH"
           fi
 
           python .github/scripts/find_new_content.py \
-            --previous "$RUNNER_TEMP/previous.md" --body "$RUNNER_TEMP/body.md" --title "$RUNNER_TEMP/title.txt"
+            --previous "$RUNNER_TEMP/previous.md" --open "$RUNNER_TEMP/open.md" \
+            --body "$RUNNER_TEMP/body.md" --title "$RUNNER_TEMP/title.txt"
           if git diff --quiet; then
             echo "found=false" >> "$GITHUB_OUTPUT"
           else
@@ -80,18 +83,11 @@ jobs:
           git commit -a -F "$RUNNER_TEMP/title.txt"
           if [ -n "$PR" ]; then
             git push origin "$BRANCH"
-            { gh pr view "$PR" --json body --jq .body; echo; cat "$RUNNER_TEMP/body.md"; } > "$RUNNER_TEMP/combined.md"
-            gh pr edit "$PR" --body-file "$RUNNER_TEMP/combined.md"
+            gh pr edit "$PR" --body-file "$RUNNER_TEMP/body.md"
           else
             git push --force origin "$BRANCH"
-            {
-              echo "Found in Steam news. **Merges by itself on the first daily check after 48 hours** if the tests pass."
-              echo "Close it to reject these names, or convert it to a draft to hold it."
-              echo
-              cat "$RUNNER_TEMP/body.md"
-            } > "$RUNNER_TEMP/new.md"
             gh pr create --base main --head "$BRANCH" --label "$LABEL" \
-              --title "$(cat "$RUNNER_TEMP/title.txt")" --body-file "$RUNNER_TEMP/new.md"
+              --title "$(cat "$RUNNER_TEMP/title.txt")" --body-file "$RUNNER_TEMP/body.md"
           fi
           # Pushes made with GITHUB_TOKEN don't start workflows by themselves.
           gh workflow run tests.yml --ref "$BRANCH"
@@ -102,29 +98,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Merge the pull request if it is due
-        run: |
-          ready=$(gh pr list --label "$LABEL" --head "$BRANCH" --base main --state open \
-            --json number,isDraft,isCrossRepository,headRefOid,commits,latestReviews --jq '
-              .[] | select((.isCrossRepository or .isDraft) | not)
-              | (.commits[-1].committedDate) as $pushed
-              | [.latestReviews[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))] as $reviews
-              | select(all($reviews[]; .state != "CHANGES_REQUESTED"))
-              | select((now - ($pushed | fromdateiso8601) > 48 * 3600)
-                  or any($reviews[]; .state == "APPROVED" and .submittedAt > $pushed))
-              | "\(.number) \(.headRefOid)"')
-          if [ -z "$ready" ]; then
-            echo "Nothing is due to be merged"
-            exit 0
-          fi
-          read -r number sha <<< "$ready"
-
-          tests=$(gh run list --workflow tests.yml --commit "$sha" --limit 1 --json conclusion --jq '.[0].conclusion')
-          if [ "$tests" != "success" ]; then
-            echo "::error::Pull request $number is due, but its tests have not passed (${tests:-no result})"
-            exit 1
-          fi
-
-          gh pr merge "$number" --merge --delete-branch --match-head-commit "$sha"
-          # Likewise, this merge doesn't start the release build.
-          gh workflow run python-app.yml --ref main
+        run: python .github/scripts/new_content_pr.py
